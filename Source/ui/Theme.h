@@ -9,24 +9,43 @@ namespace ui
 struct Theme
 {
     juce::String name;
-    juce::Colour background, panel, panelEdge, text, textDim, accent, accent2, track;
+    juce::Colour background, panel, panelEdge, text, textDim;
+    juce::Colour accent;      // knob values, selected buttons, the strike point
+    juce::Colour onAccent;    // text on an accent fill
+    juce::Colour accent2;     // the object drawing, body labels
+    juce::Colour spectrum;    // exciter spectrum curve
+    juce::Colour live;        // modes ringing right now
+    juce::Colour track;       // unfilled part of a knob
+    juce::Colour knobBody;    // centre disc of a knob
+    juce::Colour pointer;     // knob pointer dot
+    float buttonRadius;       // large = pill-shaped buttons
+    float panelRadius;
+    juce::String titleFont;   // a font that ships with Windows; empty = default
 };
 
 inline const std::vector<Theme>& getThemes()
 {
     using C = juce::Colour;
     static const std::vector<Theme> themes {
-        //  name     background      panel           edge            text            textDim         accent          accent2         track
-        { "Ember", C (0xff16110f), C (0xff221a17), C (0xff3a2c26), C (0xfff3e9e2), C (0xffa08f85), C (0xffff7a3d), C (0xffffd166), C (0xff3b2d27) },
-        { "Ocean", C (0xff0b1220), C (0xff121b2e), C (0xff22304d), C (0xffe6eefc), C (0xff8a9bbd), C (0xff3ec6ff), C (0xff7cf5d6), C (0xff22304d) },
-        { "Moss",  C (0xff10140f), C (0xff182016), C (0xff2b3827), C (0xffe9f1e4), C (0xff93a58b), C (0xff9bd65b), C (0xffe5d36a), C (0xff2b3827) },
-        { "Paper", C (0xffefe9df), C (0xfff8f4ed), C (0xffd6cdbf), C (0xff2a2420), C (0xff7b6f64), C (0xffd1495b), C (0xff2e86ab), C (0xffddd3c4) },
-        { "Neon",  C (0xff0d0a14), C (0xff171126), C (0xff2e2347), C (0xfff0eaff), C (0xff9a8fbf), C (0xffff3ea5), C (0xff3effd8), C (0xff2e2347) },
+        { "Porcelain",
+          C (0xffe9e4db), C (0xfff7f4ee), C (0xffd2cabd), C (0xff1e1c19), C (0xff5f594f),
+          C (0xffc9430f), C (0xffffffff), C (0xff2d6aab), C (0xff2d6aab), C (0xff2d6aab),
+          C (0xffdcd4c6), C (0xffffffff), C (0xff1e1c19), 15.0f, 16.0f, "Bahnschrift" },
+        { "Porcelain Dark",
+          C (0xff1b1916), C (0xff24211d), C (0xff3a352f), C (0xfff2ede4), C (0xffaca498),
+          C (0xffff7a3d), C (0xff1b1916), C (0xff79b0e8), C (0xff79b0e8), C (0xff79b0e8),
+          C (0xff3b3631), C (0xff302c27), C (0xfff2ede4), 15.0f, 16.0f, "Bahnschrift" },
+        { "Ebony & Copper",
+          C (0xff111213), C (0xff1a1b1d), C (0xff33353a), C (0xffeeedea), C (0xffa6a49f),
+          C (0xffe08a4f), C (0xff111213), C (0xff7fc1b5), C (0xff7fc1b5), C (0xfff0b27a),
+          C (0xff2b2c30), C (0xff202124), C (0xffeeedea), 6.0f, 10.0f, "Georgia" },
     };
     return themes;
 }
 
 //==============================================================================
+// Flat look: no gradients or shadows. Knobs are a filled wedge on a ring with a centre
+// disc and a pointer dot.
 class MPLookAndFeel : public juce::LookAndFeel_V4
 {
 public:
@@ -47,8 +66,8 @@ public:
         setColour (juce::Slider::rotarySliderOutlineColourId, t.track);
         setColour (juce::TextButton::buttonColourId, t.panel);
         setColour (juce::TextButton::buttonOnColourId, t.accent);
-        setColour (juce::TextButton::textColourOffId, t.textDim);
-        setColour (juce::TextButton::textColourOnId, t.background);
+        setColour (juce::TextButton::textColourOffId, t.text);
+        setColour (juce::TextButton::textColourOnId, t.onAccent);
         setColour (juce::ComboBox::backgroundColourId, t.panel);
         setColour (juce::ComboBox::textColourId, t.text);
         setColour (juce::ComboBox::outlineColourId, t.panelEdge);
@@ -56,8 +75,8 @@ public:
         setColour (juce::PopupMenu::backgroundColourId, t.panel);
         setColour (juce::PopupMenu::textColourId, t.text);
         setColour (juce::PopupMenu::highlightedBackgroundColourId, t.accent);
-        setColour (juce::PopupMenu::highlightedTextColourId, t.background);
-        setColour (juce::ToggleButton::textColourId, t.textDim);
+        setColour (juce::PopupMenu::highlightedTextColourId, t.onAccent);
+        setColour (juce::ToggleButton::textColourId, t.text);
         setColour (juce::ToggleButton::tickColourId, t.accent);
         setColour (juce::ToggleButton::tickDisabledColourId, t.textDim);
         setColour (juce::TextEditor::backgroundColourId, t.panel);
@@ -74,32 +93,52 @@ public:
         const auto bounds = juce::Rectangle<float> ((float) x, (float) y, (float) width, (float) height).reduced (4.0f);
         const float radius = juce::jmin (bounds.getWidth(), bounds.getHeight()) * 0.5f;
         const auto centre = bounds.getCentre();
+        const auto disc = [centre] (float r) { return juce::Rectangle<float> (r * 2.0f, r * 2.0f).withCentre (centre); };
         const float angle = startAngle + pos * (endAngle - startAngle);
-        const float lineW = juce::jmax (3.0f, radius * 0.13f);
-        const float arcR = radius - lineW * 0.5f;
-        const juce::PathStrokeType stroke (lineW, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
 
-        juce::Path track;
-        track.addCentredArc (centre.x, centre.y, arcR, arcR, 0.0f, startAngle, endAngle, true);
         g.setColour (theme.track);
-        g.strokePath (track, stroke);
+        g.fillEllipse (disc (radius));
 
-        juce::Path value;
-        value.addCentredArc (centre.x, centre.y, arcR, arcR, 0.0f, startAngle, angle, true);
-        g.setColour (theme.accent);
-        g.strokePath (value, stroke);
+        if (pos > 0.002f)
+        {
+            juce::Path wedge;
+            wedge.addPieSegment (disc (radius), startAngle, angle, 0.0f);
+            g.setColour (theme.accent);
+            g.fillPath (wedge);
+        }
 
-        const float bodyR = arcR - lineW * 1.4f;
-        g.setGradientFill (juce::ColourGradient (theme.panelEdge.brighter (0.25f), centre.x, centre.y - bodyR,
-                                                 theme.panel, centre.x, centre.y + bodyR, false));
-        g.fillEllipse (juce::Rectangle<float> (bodyR * 2.0f, bodyR * 2.0f).withCentre (centre));
+        g.setColour (theme.knobBody);
+        g.fillEllipse (disc (radius * 0.667f));
+
+        const float dotR = juce::jmax (2.5f, radius * 0.096f);
+        g.setColour (theme.pointer);
+        g.fillEllipse (juce::Rectangle<float> (dotR * 2.0f, dotR * 2.0f)
+                           .withCentre (centre.getPointOnCircumference (radius * 0.407f, angle)));
+    }
+
+    void drawButtonBackground (juce::Graphics& g, juce::Button& button, const juce::Colour& background,
+                               bool highlighted, bool down) override
+    {
+        auto bounds = button.getLocalBounds().toFloat().reduced (0.5f);
+        const float corner = juce::jmin (theme.buttonRadius, bounds.getHeight() * 0.5f);
+        const bool joinLeft = button.isConnectedOnLeft(), joinRight = button.isConnectedOnRight();
+
+        juce::Path shape;
+        shape.addRoundedRectangle (bounds.getX(), bounds.getY(), bounds.getWidth(), bounds.getHeight(), corner, corner,
+                                   ! joinLeft, ! joinRight, ! joinLeft, ! joinRight);
+
+        auto fill = background;
+        if (! button.getToggleState() && (highlighted || down))
+            fill = theme.panelEdge.withAlpha (down ? 0.9f : 0.55f);
+        g.setColour (fill);
+        g.fillPath (shape);
         g.setColour (theme.panelEdge);
-        g.drawEllipse (juce::Rectangle<float> (bodyR * 2.0f, bodyR * 2.0f).withCentre (centre), 1.0f);
+        g.strokePath (shape, juce::PathStrokeType (1.0f));
+    }
 
-        const auto p1 = centre.getPointOnCircumference (bodyR * 0.3f, angle);
-        const auto p2 = centre.getPointOnCircumference (bodyR * 0.85f, angle);
-        g.setColour (theme.text);
-        g.drawLine ({ p1, p2 }, 2.5f);
+    juce::Font getTextButtonFont (juce::TextButton&, int buttonHeight) override
+    {
+        return juce::Font (juce::FontOptions (juce::jmin (13.0f, buttonHeight * 0.5f))).boldened();
     }
 
 private:

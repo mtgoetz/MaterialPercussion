@@ -55,9 +55,9 @@ void ModeDisplay::paint (juce::Graphics& g)
 {
     const auto bounds = getLocalBounds().toFloat();
     g.setColour (theme.panel);
-    g.fillRoundedRectangle (bounds, 10.0f);
+    g.fillRoundedRectangle (bounds, theme.panelRadius);
     g.setColour (theme.panelEdge);
-    g.drawRoundedRectangle (bounds.reduced (0.5f), 10.0f, 1.0f);
+    g.drawRoundedRectangle (bounds.reduced (0.5f), theme.panelRadius, 1.0f);
 
     auto area = bounds.reduced (16.0f, 10.0f);
 
@@ -77,7 +77,7 @@ void ModeDisplay::paint (juce::Graphics& g)
     g.drawText (hasBody ? "bar = loudness per hit   dot = ring time   glow = ringing now   diamond = body"
                         : "bar = loudness per hit   dot = ring time   glow = ringing now",
                 legend, juce::Justification::centredLeft);
-    g.setColour (theme.accent2.withAlpha (0.6f));
+    g.setColour (theme.spectrum.withAlpha (0.8f));
     g.drawText (juce::String (mp::getExciterInfo (exciter).name).toLowerCase() + " spectrum", legend, juce::Justification::centredRight);
 
     const auto plot = area.reduced (4.0f, 8.0f);
@@ -113,9 +113,9 @@ void ModeDisplay::paint (juce::Graphics& g)
     }
     curve.lineTo (plot.getRight(), plot.getBottom());
     curve.closeSubPath();
-    g.setColour (theme.accent2.withAlpha (0.07f));
+    g.setColour (theme.spectrum.withAlpha (0.07f));
     g.fillPath (curve);
-    g.setColour (theme.accent2.withAlpha (0.35f));
+    g.setColour (theme.spectrum.withAlpha (0.35f));
     g.strokePath (curve, juce::PathStrokeType (1.2f));
 
     // Modes
@@ -145,9 +145,9 @@ void ModeDisplay::paint (juce::Graphics& g)
         if (live > 1.0e-3f)
         {
             const float ly = yForDb (juce::Decibels::gainToDecibels (live));
-            g.setColour (theme.accent2.withAlpha (0.22f));
+            g.setColour (theme.live.withAlpha (0.22f));
             g.fillRect (juce::Rectangle<float> (x - 4.5f, ly, 9.0f, plot.getBottom() - ly));
-            g.setColour (theme.accent2.withAlpha (0.95f));
+            g.setColour (theme.live.withAlpha (0.95f));
             g.fillRect (juce::Rectangle<float> (x - 1.5f, ly, 3.0f, plot.getBottom() - ly));
         }
     }

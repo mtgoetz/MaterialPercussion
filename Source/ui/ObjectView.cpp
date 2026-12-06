@@ -255,9 +255,9 @@ void ObjectView::paint (juce::Graphics& g)
 {
     const auto bounds = getLocalBounds().toFloat();
     g.setColour (theme.panel);
-    g.fillRoundedRectangle (bounds, 10.0f);
+    g.fillRoundedRectangle (bounds, theme.panelRadius);
     g.setColour (theme.panelEdge);
-    g.drawRoundedRectangle (bounds.reduced (0.5f), 10.0f, 1.0f);
+    g.drawRoundedRectangle (bounds.reduced (0.5f), theme.panelRadius, 1.0f);
 
     auto text = bounds.reduced (16.0f, 10.0f);
     g.setColour (theme.textDim);

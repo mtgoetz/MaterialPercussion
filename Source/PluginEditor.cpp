@@ -282,7 +282,16 @@ void MaterialPercussionEditor::paint (juce::Graphics& g)
 
     // Title
     auto title = headerArea.withWidth (240).toFloat();
-    g.setFont (juce::Font (juce::FontOptions (20.0f)).boldened());
+    // The theme's title font, shrunk until the whole title fits its space.
+    auto titleFont = [&t] (float size)
+    {
+        return t.titleFont.isEmpty() ? juce::Font (juce::FontOptions (size)).boldened()
+                                     : juce::Font (juce::FontOptions (t.titleFont, size, juce::Font::bold));
+    };
+    float titleSize = 21.0f;
+    while (titleSize > 14.0f && juce::GlyphArrangement::getStringWidth (titleFont (titleSize), "MATERIAL PERCUSSION") > title.getWidth() - 4.0f)
+        titleSize -= 0.5f;
+    g.setFont (titleFont (titleSize));
     g.setColour (t.accent);
     g.drawText ("MATERIAL", title, juce::Justification::centredLeft);
     const float offset = juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), "MATERIAL ");
