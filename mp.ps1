@@ -45,6 +45,16 @@ Usage: .\mp.ps1 <task> [-Config Release|Debug] [-Path <folder>]   (default: Rele
 }
 
 function Find-CMake {
+    # Keep using the CMake that configured build\: a different version can't reuse its cache.
+    $cache = Join-Path $buildDir "CMakeCache.txt"
+    if (Test-Path $cache) {
+        $line = Select-String -Path $cache -Pattern '^CMAKE_COMMAND:INTERNAL=(.+)$' | Select-Object -First 1
+        if ($line) {
+            $configured = $line.Matches[0].Groups[1].Value.Trim()
+            if (Test-Path -LiteralPath $configured) { return $configured }
+        }
+    }
+
     $onPath = Get-Command cmake -ErrorAction SilentlyContinue
     if ($onPath) { return $onPath.Source }
 

@@ -5,6 +5,10 @@ project(MaterialPercussion VERSION 0.1.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# Link the C++ runtime statically so the plugin and app run on PCs without the
+# Visual C++ Redistributable installed.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 # JUCE is fetched at configure time - no separate install needed.
 include(FetchContent)
 FetchContent_Declare(

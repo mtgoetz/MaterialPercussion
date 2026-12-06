@@ -4,6 +4,20 @@ A physically-modelled percussion synth (VST3 + standalone) built with JUCE.
 
 ![Material Percussion with the Studio Kit loaded, in the Ebony & Copper theme](docs/screenshot.png)
 
+## Download and install (Windows)
+
+1. Go to the [latest release](https://github.com/mtgoetz/MaterialPercussion/releases/latest) and
+   download **MaterialPercussion-…-Windows-Setup.exe**.
+2. Run it. Windows may say "Windows protected your PC" because the installer isn't
+   code-signed: click **More info**, then **Run anyway**.
+3. Click through the installer. It installs the VST3 plug-in and a standalone app (in the
+   Start menu). Keep the suggested plug-in folder unless you use a different one.
+4. **Ableton Live:** Options > Preferences > Plug-Ins, turn on "Use VST3 Plug-in System
+   Folders" and click **Rescan**. Material Percussion appears under Plug-Ins > Instruments.
+   Put it on a MIDI track and play notes C1 to F1 (Drum Rack pads 1 to 6).
+
+Uninstall it from Settings > Apps. Your saved kits in `Documents\Material Percussion\Kits` are kept.
+
 An **exciter** drives an **object**. The object is either a bank of up to 128 resonant
 modes (modal synthesis) or a delay-line loop (digital waveguide). It can be joined to a
 second **body** resonator and pushed into **nonlinear** behaviour. The material model
@@ -163,3 +177,7 @@ track pick Material Percussion's "Engine n" output in "Audio From".
 - `Source/PluginProcessor.*` - six engines: parameters, MIDI note routing, mixer and outputs, captures, kits
 - `Source/Kits.*` - factory kits and reading/writing `.mpkit` files
 - `Source/ui/*` - themes/look-and-feel, knobs, the engine strip, the clickable object view and the mode spectrum display
+- `installer/MaterialPercussion.iss` - the Inno Setup installer script
+- `.github/workflows/installer.yml` - builds the installer; pushing a tag `vX.Y.Z` (matching
+  `project(... VERSION X.Y.Z)` in `CMakeLists.txt`) publishes it as a GitHub Release
+- `mp.ps1` - local build / run / install tasks

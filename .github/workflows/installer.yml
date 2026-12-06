@@ -1,0 +1,100 @@
+# Builds the Windows installer.
+# - Pushing a tag like v0.1.0 builds it and publishes a GitHub Release with the installer.
+# - Changes to the installer or this workflow on main (or a manual run) build it as a
+#   downloadable workflow artifact only, to check it still builds.
+name: Windows installer
+
+on:
+  push:
+    tags: ["v*"]
+    branches: [main]
+    paths:
+      - "installer/**"
+      - ".github/workflows/installer.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write # to create the release
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out the version
+        id: version
+        run: |
+          $cmakeVersion = (Select-String -Path CMakeLists.txt -Pattern 'project\(MaterialPercussion VERSION ([0-9.]+)').Matches[0].Groups[1].Value
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $version = "${{ github.ref_name }}".TrimStart("v")
+            if ($version -ne $cmakeVersion) {
+              throw "Tag v$version doesn't match project(... VERSION $cmakeVersion) in CMakeLists.txt. Update one of them."
+            }
+          } else {
+            $version = $cmakeVersion
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "Version: $version"
+
+      - name: Set up the MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure
+        run: cmake --preset x64-release
+
+      - name: Build
+        run: cmake --build --preset x64-release --parallel
+
+      - name: Stage the files
+        run: |
+          $artefacts = Get-ChildItem -Recurse -Directory out/build/x64-release -Filter MaterialPercussion_artefacts | Select-Object -First 1
+          $vst3 = Get-ChildItem -Recurse -Directory $artefacts.FullName -Filter "Material Percussion.vst3" | Where-Object { $_.Parent.Name -eq "VST3" } | Select-Object -First 1
+          $exe = Get-ChildItem -Recurse -File $artefacts.FullName -Filter "Material Percussion.exe" | Select-Object -First 1
+          if (-not $vst3 -or -not $exe) { throw "Build output not found under $($artefacts.FullName)" }
+          New-Item -ItemType Directory -Force stage/VST3, stage/Standalone | Out-Null
+          Copy-Item -Recurse $vst3.FullName stage/VST3/
+          Copy-Item $exe.FullName stage/Standalone/
+          Get-ChildItem -Recurse -File stage | ForEach-Object { "{0,12:N0}  {1}" -f $_.Length, $_.FullName }
+
+      - name: Build the installer
+        run: |
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if ($iscc) { $iscc = $iscc.Source } else { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc "/DAppVersion=${{ steps.version.outputs.version }}" "/DStageDir=$PWD\stage" "/O$PWD\dist" installer\MaterialPercussion.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          Get-ChildItem dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MaterialPercussion-${{ steps.version.outputs.version }}-Windows-Setup
+          path: dist/*.exe
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Material Percussion ${{ steps.version.outputs.version }}
+          files: dist/*.exe
+          body: |
+            ## Install (Windows 10 or 11, 64-bit)
+
+            1. Download **MaterialPercussion-${{ steps.version.outputs.version }}-Windows-Setup.exe** below.
+            2. Run it. Windows may show "Windows protected your PC" because the installer isn't
+               code-signed: click **More info**, then **Run anyway**.
+            3. Click through the installer. It installs the VST3 plug-in and a standalone app;
+               the suggested plug-in folder is the one music software looks in.
+            4. **Ableton Live:** Options > Preferences > Plug-Ins, turn on "Use VST3 Plug-in System
+               Folders" and click **Rescan**. Material Percussion appears under Plug-Ins > Instruments.
+               Put it on a MIDI track and play notes C1 to F1 (Drum Rack pads 1 to 6).
+
+            The standalone app is in the Start menu. To uninstall, use Settings > Apps.
