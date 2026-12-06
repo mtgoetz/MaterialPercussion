@@ -48,6 +48,7 @@ struct VoiceSettings
     float length = 1.0f;      // seconds, continuous exciters
     float bounce = 0.0f;      // mallet bounces
     float noise = 0.0f;
+    float velBright = 0.3f;   // how much harder hits brighten the excitation
 
     // Nonlinear
     float drop = 0.0f;        // impact pitch jump

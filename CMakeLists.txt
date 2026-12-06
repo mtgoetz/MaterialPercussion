@@ -30,6 +30,8 @@ juce_add_plugin(MaterialPercussion
 
 target_sources(MaterialPercussion PRIVATE
     Source/PluginProcessor.cpp
+    Source/Kits.cpp
+    Source/ui/EngineStrip.cpp
     Source/PluginEditor.cpp
     Source/dsp/ModeModels.cpp
     Source/dsp/Capture.cpp
@@ -49,6 +51,7 @@ target_compile_definitions(MaterialPercussion PUBLIC
 target_link_libraries(MaterialPercussion
     PRIVATE
         juce::juce_audio_utils
+        juce::juce_data_structures
     PUBLIC
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags

@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "Kits.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
@@ -7,7 +8,7 @@
 
 namespace
 {
-constexpr const char* kCaptureTag = "Capture"; // child of the saved state holding the capture
+constexpr const char* kCaptureTag = "Capture"; // a captured sound, in the saved state or a kit
 
 juce::String percentText (float v, int) { return juce::String (juce::roundToInt (v * 100.0f)) + "%"; }
 float percentValue (const juce::String& t) { return t.getFloatValue() / 100.0f; }
@@ -32,7 +33,7 @@ float secondsValue (const juce::String& t)
     return t.containsIgnoreCase ("ms") ? v / 1000.0f : v;
 }
 
-juce::String dbText (float v, int) { return juce::String (v, 1) + " dB"; }
+juce::String dbText (float v, int) { return v <= -47.9f ? juce::String ("-inf dB") : juce::String (v, 1) + " dB"; }
 
 juce::String semitoneText (float v, int)
 {
@@ -46,6 +47,19 @@ juce::String colorText (float v, int)
     return "Neutral";
 }
 
+juce::String panText (float v, int)
+{
+    const int p = juce::roundToInt (v * 100.0f);
+    return p == 0 ? juce::String ("C") : (p < 0 ? "L" + juce::String (-p) : "R" + juce::String (p));
+}
+float panValue (const juce::String& t)
+{
+    const float v = t.retainCharacters ("0123456789.").getFloatValue() / 100.0f;
+    return t.containsIgnoreCase ("L") ? -v : v;
+}
+
+juce::String noteText (int n, int) { return juce::MidiMessage::getMidiNoteName (n, true, true, 3); }
+
 // Transparent below the knee, smoothly saturating to a ceiling of 1.0 above it.
 inline float softClip (float x) noexcept
 {
@@ -57,13 +71,22 @@ inline float softClip (float x) noexcept
     return std::copysign (y, x);
 }
 
-const char* const kAllParamIds[] = {
-    ids::model, ids::pitch, ids::keyTrack, ids::decay, ids::damping, ids::shape, ids::position,
-    ids::exciter, ids::hardness, ids::color, ids::length, ids::bounce, ids::noise,
-    ids::drop, ids::tension, ids::rattle, ids::gap,
-    ids::bodyModel, ids::bodyTune, ids::bodyDecay, ids::bodyBlend, ids::bodyCouple,
-    ids::width, ids::gain,
-};
+// Only the Captured model looks at the capture, so other models don't recompute when it changes.
+void attachCapture (mp::ModeParams& p, const mp::CaptureData* capture) noexcept
+{
+    const bool use = p.model == mp::Model::Captured && capture != nullptr;
+    p.capture = use ? &capture->modes : nullptr;
+    p.captureId = use ? capture->id : 0;
+}
+
+int baseIndex (const char* base) noexcept
+{
+    for (size_t i = 0; i < ids::engineParams.size(); ++i)
+        if (ids::engineParams[i] == base || std::strcmp (ids::engineParams[i], base) == 0)
+            return (int) i;
+    jassertfalse;
+    return -1;
+}
 } // namespace
 
 //==============================================================================
@@ -72,74 +95,91 @@ juce::AudioProcessorValueTreeState::ParameterLayout MaterialPercussionProcessor:
     using namespace juce;
     AudioProcessorValueTreeState::ParameterLayout layout;
 
-    auto addPercent = [&layout] (const char* id, const char* name, float defaultValue)
-    {
-        layout.add (std::make_unique<AudioParameterFloat> (
-            ParameterID { id, 1 }, name, NormalisableRange<float> (0.0f, 1.0f), defaultValue,
-            AudioParameterFloatAttributes().withStringFromValueFunction (percentText).withValueFromStringFunction (percentValue)));
-    };
-
-    auto addSeconds = [&layout] (const char* id, const char* name, float lo, float hi, float centre, float defaultValue)
-    {
-        NormalisableRange<float> range (lo, hi);
-        range.setSkewForCentre (centre);
-        layout.add (std::make_unique<AudioParameterFloat> (
-            ParameterID { id, 1 }, name, range, defaultValue,
-            AudioParameterFloatAttributes().withStringFromValueFunction (secondsText).withValueFromStringFunction (secondsValue)));
-    };
-
-    // --- Object
-    StringArray modelNames, bodyNames { "Off" };
+    StringArray modelNames, bodyNames { "Off" }, exciterNames;
     for (int i = 0; i < mp::kNumModels; ++i)
     {
         modelNames.add (mp::getModelInfo ((mp::Model) i).name);
         bodyNames.add (mp::getModelInfo ((mp::Model) i).name);
     }
-    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ids::model, 1 }, "Model", modelNames, 0));
-
-    NormalisableRange<float> pitchRange (20.0f, 2000.0f);
-    pitchRange.setSkewForCentre (200.0f);
-    layout.add (std::make_unique<AudioParameterFloat> (
-        ParameterID { ids::pitch, 1 }, "Pitch", pitchRange, 120.0f,
-        AudioParameterFloatAttributes().withStringFromValueFunction (hzText).withValueFromStringFunction (hzValue)));
-
-    layout.add (std::make_unique<AudioParameterBool> (ParameterID { ids::keyTrack, 1 }, "Key Track", true));
-    addSeconds (ids::decay, "Decay", 0.05f, 10.0f, 1.0f, 1.0f);
-    addPercent (ids::damping, "Damping", 0.5f);
-    addPercent (ids::shape, "Shape", 0.0f);
-    addPercent (ids::position, "Position", 0.3f);
-
-    // --- Exciter
-    StringArray exciterNames;
     for (int i = 0; i < mp::kNumExciters; ++i)
         exciterNames.add (mp::getExciterInfo ((mp::ExciterType) i).name);
-    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ids::exciter, 1 }, "Exciter", exciterNames, 0));
 
-    addPercent (ids::hardness, "Hardness", 0.5f);
-    layout.add (std::make_unique<AudioParameterFloat> (
-        ParameterID { ids::color, 1 }, "Colour", NormalisableRange<float> (0.0f, 1.0f), 0.5f,
-        AudioParameterFloatAttributes().withStringFromValueFunction (colorText)));
-    addSeconds (ids::length, "Length", 0.02f, 8.0f, 0.6f, 1.0f);
-    addPercent (ids::bounce, "Bounce", 0.0f);
-    addPercent (ids::noise, "Noise", 0.0f);
+    for (int e = 0; e < kNumEngines; ++e)
+    {
+        const String prefix = String (e + 1) + " ";
+        auto group = std::make_unique<AudioProcessorParameterGroup> ("engine" + String (e + 1), "Engine " + String (e + 1), " | ");
+        auto id = [e] (const char* base) { return ParameterID { ids::engineId (e, base), 1 }; };
 
-    // --- Nonlinear
-    addPercent (ids::drop, "Pitch Drop", 0.1f);
-    addPercent (ids::tension, "Tension", 0.0f);
-    addPercent (ids::rattle, "Rattle", 0.0f);
-    addPercent (ids::gap, "Gap", 0.3f);
+        auto addPercent = [&] (const char* base, const char* name, float defaultValue)
+        {
+            group->addChild (std::make_unique<AudioParameterFloat> (
+                id (base), prefix + name, NormalisableRange<float> (0.0f, 1.0f), defaultValue,
+                AudioParameterFloatAttributes().withStringFromValueFunction (percentText).withValueFromStringFunction (percentValue)));
+        };
+        auto addSeconds = [&] (const char* base, const char* name, float lo, float hi, float centre, float defaultValue)
+        {
+            NormalisableRange<float> range (lo, hi);
+            range.setSkewForCentre (centre);
+            group->addChild (std::make_unique<AudioParameterFloat> (
+                id (base), prefix + name, range, defaultValue,
+                AudioParameterFloatAttributes().withStringFromValueFunction (secondsText).withValueFromStringFunction (secondsValue)));
+        };
 
-    // --- Body
-    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ids::bodyModel, 1 }, "Body", bodyNames, 0));
-    layout.add (std::make_unique<AudioParameterFloat> (
-        ParameterID { ids::bodyTune, 1 }, "Body Tune", NormalisableRange<float> (-24.0f, 24.0f, 0.01f), 0.0f,
-        AudioParameterFloatAttributes().withStringFromValueFunction (semitoneText)));
-    addSeconds (ids::bodyDecay, "Body Decay", 0.05f, 10.0f, 1.0f, 0.6f);
-    addPercent (ids::bodyBlend, "Body Blend", 0.0f);
-    addPercent (ids::bodyCouple, "Body Couple", 0.5f);
+        // --- Object
+        group->addChild (std::make_unique<AudioParameterChoice> (id (ids::model), prefix + "Model", modelNames, 0));
+        NormalisableRange<float> pitchRange (20.0f, 2000.0f);
+        pitchRange.setSkewForCentre (200.0f);
+        group->addChild (std::make_unique<AudioParameterFloat> (
+            id (ids::pitch), prefix + "Pitch", pitchRange, 120.0f,
+            AudioParameterFloatAttributes().withStringFromValueFunction (hzText).withValueFromStringFunction (hzValue)));
+        addSeconds (ids::decay, "Decay", 0.05f, 10.0f, 1.0f, 1.0f);
+        addPercent (ids::damping, "Damping", 0.5f);
+        addPercent (ids::shape, "Shape", 0.0f);
+        addPercent (ids::position, "Position", 0.3f);
 
-    // --- Output
-    addPercent (ids::width, "Width", 0.3f);
+        // --- Exciter
+        group->addChild (std::make_unique<AudioParameterChoice> (id (ids::exciter), prefix + "Exciter", exciterNames, 0));
+        addPercent (ids::hardness, "Hardness", 0.5f);
+        group->addChild (std::make_unique<AudioParameterFloat> (
+            id (ids::color), prefix + "Colour", NormalisableRange<float> (0.0f, 1.0f), 0.5f,
+            AudioParameterFloatAttributes().withStringFromValueFunction (colorText)));
+        addSeconds (ids::length, "Length", 0.02f, 8.0f, 0.6f, 1.0f);
+        addPercent (ids::bounce, "Bounce", 0.0f);
+        addPercent (ids::noise, "Noise", 0.0f);
+        addPercent (ids::velBright, "Vel Bright", 0.3f);
+
+        // --- Nonlinear
+        addPercent (ids::drop, "Pitch Drop", 0.1f);
+        addPercent (ids::tension, "Tension", 0.0f);
+        addPercent (ids::rattle, "Rattle", 0.0f);
+        addPercent (ids::gap, "Gap", 0.3f);
+
+        // --- Body
+        group->addChild (std::make_unique<AudioParameterChoice> (id (ids::bodyModel), prefix + "Body", bodyNames, 0));
+        group->addChild (std::make_unique<AudioParameterFloat> (
+            id (ids::bodyTune), prefix + "Body Tune", NormalisableRange<float> (-24.0f, 24.0f, 0.01f), 0.0f,
+            AudioParameterFloatAttributes().withStringFromValueFunction (semitoneText)));
+        addSeconds (ids::bodyDecay, "Body Decay", 0.05f, 10.0f, 1.0f, 0.6f);
+        addPercent (ids::bodyBlend, "Body Blend", 0.0f);
+        addPercent (ids::bodyCouple, "Body Couple", 0.5f);
+
+        // --- Strip: width, trigger note, mixer
+        addPercent (ids::width, "Width", 0.3f);
+        group->addChild (std::make_unique<AudioParameterInt> (
+            id (ids::note), prefix + "Note", 0, 127, 36 + e, AudioParameterIntAttributes().withStringFromValueFunction (noteText)));
+        group->addChild (std::make_unique<AudioParameterFloat> (
+            id (ids::level), prefix + "Level", NormalisableRange<float> (-48.0f, 6.0f, 0.0f, 2.5f), 0.0f,
+            AudioParameterFloatAttributes().withStringFromValueFunction (dbText)));
+        group->addChild (std::make_unique<AudioParameterFloat> (
+            id (ids::pan), prefix + "Pan", NormalisableRange<float> (-1.0f, 1.0f), 0.0f,
+            AudioParameterFloatAttributes().withStringFromValueFunction (panText).withValueFromStringFunction (panValue)));
+        group->addChild (std::make_unique<AudioParameterBool> (id (ids::mute), prefix + "Mute", false));
+        group->addChild (std::make_unique<AudioParameterBool> (id (ids::solo), prefix + "Solo", false));
+        group->addChild (std::make_unique<AudioParameterBool> (id (ids::ownOut), prefix + "Own Output", false));
+
+        layout.add (std::move (group));
+    }
+
     layout.add (std::make_unique<AudioParameterFloat> (
         ParameterID { ids::gain, 1 }, "Output", NormalisableRange<float> (-36.0f, 6.0f), -6.0f,
         AudioParameterFloatAttributes().withStringFromValueFunction (dbText)));
@@ -147,28 +187,43 @@ juce::AudioProcessorValueTreeState::ParameterLayout MaterialPercussionProcessor:
     return layout;
 }
 
+// Main stereo mix, plus an optional stereo output per engine (off until the host enables it).
+juce::AudioProcessor::BusesProperties MaterialPercussionProcessor::makeBuses()
+{
+    auto buses = BusesProperties().withOutput ("Main", juce::AudioChannelSet::stereo(), true);
+    for (int e = 0; e < ids::kNumEngines; ++e)
+        buses = buses.withOutput ("Engine " + juce::String (e + 1), juce::AudioChannelSet::stereo(), false);
+    return buses;
+}
+
 MaterialPercussionProcessor::MaterialPercussionProcessor()
-    : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+    : AudioProcessor (makeBuses()),
       apvts (*this, nullptr, "MaterialPercussion", createParameterLayout())
 {
     mp::initModeTables();
 
-    for (const char* id : kAllParamIds)
-    {
-        auto* p = apvts.getRawParameterValue (id);
-        jassert (p != nullptr);
-        rawParams[id] = p;
-    }
+    for (int e = 0; e < kNumEngines; ++e)
+        for (size_t i = 0; i < ids::engineParams.size(); ++i)
+        {
+            auto* p = apvts.getRawParameterValue (ids::engineId (e, ids::engineParams[i]));
+            jassert (p != nullptr);
+            engines[(size_t) e].params.values[i] = p;
+        }
+    masterGainParam = apvts.getRawParameterValue (ids::gain);
 
     for (auto& l : modeLevels)
         l.store (0.0f);
     for (auto& l : bodyLevels)
         l.store (0.0f);
+    for (auto& l : engineLevels)
+        l.store (0.0f);
 
-    lastModeParams = getModeParams (audioCapture.get());
-    mp::computeModes (lastModeParams, modeSet);
-    lastBodyOn = getBodyParams (lastBodyParams, audioCapture.get());
-    mp::computeModes (lastBodyParams, bodyModeSet);
+    // A fresh instance starts with the first factory kit (a host restoring a session
+    // replaces it straight away).
+    applyKit (kits::makeFactoryKit (0));
+
+    for (int e = 0; e < kNumEngines; ++e)
+        updateEngine (e);
 }
 
 MaterialPercussionProcessor::~MaterialPercussionProcessor()
@@ -178,155 +233,216 @@ MaterialPercussionProcessor::~MaterialPercussionProcessor()
     cancelPendingUpdate();
 }
 
-float MaterialPercussionProcessor::param (const char* id) const noexcept
+float MaterialPercussionProcessor::EngineParams::get (const char* base) const noexcept
 {
-    const auto it = rawParams.find (id);
-    return it != rawParams.end() ? it->second->load() : 0.0f;
+    const int i = baseIndex (base);
+    return i >= 0 && values[(size_t) i] != nullptr ? values[(size_t) i]->load() : 0.0f;
+}
+
+float MaterialPercussionProcessor::engineParam (int engine, const char* base) const noexcept
+{
+    return engines[(size_t) juce::jlimit (0, kNumEngines - 1, engine)].params.get (base);
+}
+
+int MaterialPercussionProcessor::getEngineNote (int engine) const noexcept
+{
+    return juce::roundToInt (engineParam (engine, ids::note));
+}
+
+juce::String MaterialPercussionProcessor::getEngineName (int engine) const
+{
+    return apvts.state.getProperty (ids::engineNameProperty (engine), "Engine " + juce::String (engine + 1)).toString();
+}
+
+void MaterialPercussionProcessor::setEngineName (int engine, const juce::String& name)
+{
+    apvts.state.setProperty (ids::engineNameProperty (engine), name.substring (0, 24), nullptr);
 }
 
 //==============================================================================
-namespace
-{
-// Only the Captured model looks at the capture, so other models don't recompute when it changes.
-void attachCapture (mp::ModeParams& p, const mp::CaptureData* capture) noexcept
-{
-    const bool use = p.model == mp::Model::Captured && capture != nullptr;
-    p.capture = use ? &capture->modes : nullptr;
-    p.captureId = use ? capture->id : 0;
-}
-} // namespace
-
-mp::ModeParams MaterialPercussionProcessor::getModeParams (const mp::CaptureData* capture) const noexcept
+mp::ModeParams MaterialPercussionProcessor::getModeParams (int engine, const mp::CaptureData* capture) const noexcept
 {
     mp::ModeParams p;
-    p.model = (mp::Model) juce::jlimit (0, mp::kNumModels - 1, (int) std::lround (param (ids::model)));
-    p.shape = param (ids::shape);
-    p.position = param (ids::position);
-    p.decay = param (ids::decay);
-    p.damping = param (ids::damping);
+    p.model = (mp::Model) juce::jlimit (0, mp::kNumModels - 1, juce::roundToInt (engineParam (engine, ids::model)));
+    p.shape = engineParam (engine, ids::shape);
+    p.position = engineParam (engine, ids::position);
+    p.decay = engineParam (engine, ids::decay);
+    p.damping = engineParam (engine, ids::damping);
     attachCapture (p, capture);
     return p;
 }
 
-bool MaterialPercussionProcessor::getBodyParams (mp::ModeParams& out, const mp::CaptureData* capture) const noexcept
+bool MaterialPercussionProcessor::getBodyParams (int engine, mp::ModeParams& out, const mp::CaptureData* capture) const noexcept
 {
-    const int choice = juce::jlimit (0, mp::kNumModels, (int) std::lround (param (ids::bodyModel)));
-    out = getModeParams (nullptr);
+    const int choice = juce::jlimit (0, mp::kNumModels, juce::roundToInt (engineParam (engine, ids::bodyModel)));
+    out = getModeParams (engine, nullptr);
     out.model = (mp::Model) juce::jmax (0, choice - 1);
-    out.decay = param (ids::bodyDecay);
+    out.decay = engineParam (engine, ids::bodyDecay);
     out.shape = 0.5f;
     attachCapture (out, capture);
     return choice > 0;
 }
 
-mp::VoiceSettings MaterialPercussionProcessor::readVoiceSettings() const noexcept
+mp::VoiceSettings MaterialPercussionProcessor::readVoiceSettings (int engine) const noexcept
 {
+    const auto get = [this, engine] (const char* base) { return engineParam (engine, base); };
+
     mp::VoiceSettings s;
-    s.pitchHz = param (ids::pitch);
-    s.keyTrack = param (ids::keyTrack) > 0.5f;
+    s.pitchHz = get (ids::pitch);
+    s.keyTrack = false; // each engine plays its own note at its own pitch
 
-    s.exciter = (mp::ExciterType) juce::jlimit (0, mp::kNumExciters - 1, (int) std::lround (param (ids::exciter)));
-    s.hardness = param (ids::hardness);
-    s.color = param (ids::color);
-    s.length = param (ids::length);
-    s.bounce = param (ids::bounce);
-    s.noise = param (ids::noise);
+    s.exciter = (mp::ExciterType) juce::jlimit (0, mp::kNumExciters - 1, juce::roundToInt (get (ids::exciter)));
+    s.hardness = get (ids::hardness);
+    s.color = get (ids::color);
+    s.length = get (ids::length);
+    s.bounce = get (ids::bounce);
+    s.noise = get (ids::noise);
+    s.velBright = get (ids::velBright);
 
-    s.drop = param (ids::drop);
-    s.tension = param (ids::tension);
-    s.rattle = param (ids::rattle);
-    s.gap = param (ids::gap);
+    s.drop = get (ids::drop);
+    s.tension = get (ids::tension);
+    s.rattle = get (ids::rattle);
+    s.gap = get (ids::gap);
 
     mp::ModeParams bodyParams;
-    s.bodyOn = getBodyParams (bodyParams, nullptr);
-    s.bodyTune = param (ids::bodyTune);
-    s.bodyBlend = param (ids::bodyBlend);
-    s.bodyCouple = param (ids::bodyCouple);
+    s.bodyOn = getBodyParams (engine, bodyParams, nullptr);
+    s.bodyTune = get (ids::bodyTune);
+    s.bodyBlend = get (ids::bodyBlend);
+    s.bodyCouple = get (ids::bodyCouple);
     s.bodyGain = mp::getModelInfo (bodyParams.model).gain;
 
-    s.width = param (ids::width);
-    s.gain = mp::getModelInfo (getModeParams (nullptr).model).gain;
+    s.width = get (ids::width);
+    s.gain = mp::getModelInfo (getModeParams (engine, nullptr).model).gain;
     return s;
 }
 
-void MaterialPercussionProcessor::prepareToPlay (double sampleRate, int)
+//==============================================================================
+void MaterialPercussionProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
-    for (auto& v : voices)
-        v.prepare (sampleRate);
-
-    lastModeParams = getModeParams (audioCapture.get());
-    mp::computeModes (lastModeParams, modeSet);
-    ++modeSetVersion;
-    lastBodyOn = getBodyParams (lastBodyParams, audioCapture.get());
-    mp::computeModes (lastBodyParams, bodyModeSet);
-    ++bodyModeSetVersion;
+    for (int e = 0; e < kNumEngines; ++e)
+    {
+        auto& en = engines[(size_t) e];
+        for (auto& v : en.voices)
+            v.prepare (sampleRate);
+        en.scratch.setSize (2, juce::jmax (1, samplesPerBlock));
+        en.gainL.reset (sampleRate, 0.02);
+        en.gainR.reset (sampleRate, 0.02);
+        const auto [l, r] = mixerGains (e);
+        en.gainL.setCurrentAndTargetValue (l); // start at the right level, not a fade from the last one
+        en.gainR.setCurrentAndTargetValue (r);
+        en.lastModeParams = {};
+        en.lastBodyParams = {};
+        updateEngine (e);
+    }
 
     outputGain.reset (sampleRate, 0.02);
-    outputGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (param (ids::gain)));
+    outputGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (masterGainParam->load()));
     keyboardState.reset();
+}
+
+// Left/right gain of an engine's mixer strip: level, constant-power pan, mute and solo,
+// plus a fixed 6 dB of headroom so six engines can play at once without clipping.
+std::pair<float, float> MaterialPercussionProcessor::mixerGains (int engine) const noexcept
+{
+    constexpr float headroom = 0.5f;
+    bool anySolo = false;
+    for (const auto& en : engines)
+        anySolo = anySolo || en.params.get (ids::solo) > 0.5f;
+
+    const auto& p = engines[(size_t) engine].params;
+    const bool audible = p.get (ids::mute) < 0.5f && (! anySolo || p.get (ids::solo) > 0.5f);
+    const float levelDb = p.get (ids::level);
+    const float gain = audible && levelDb > -47.9f ? headroom * juce::Decibels::decibelsToGain (levelDb) : 0.0f;
+    const float angle = (p.get (ids::pan) + 1.0f) * juce::MathConstants<float>::pi * 0.25f;
+    return { gain * std::cos (angle) * juce::MathConstants<float>::sqrt2, gain * std::sin (angle) * juce::MathConstants<float>::sqrt2 };
 }
 
 bool MaterialPercussionProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
-    return layouts.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
+    if (layouts.getMainOutputChannelSet() != juce::AudioChannelSet::stereo())
+        return false;
+    for (int i = 1; i < layouts.outputBuses.size(); ++i)
+    {
+        const auto& set = layouts.outputBuses.getReference (i);
+        if (! set.isDisabled() && set != juce::AudioChannelSet::stereo())
+            return false;
+    }
+    return layouts.inputBuses.isEmpty();
 }
 
-//==============================================================================
+// Recomputes an engine's mode sets when its knobs (or capture) changed, and fills in the
+// per-block render context.
+void MaterialPercussionProcessor::updateEngine (int engine) noexcept
+{
+    auto& en = engines[(size_t) engine];
+    const auto* capture = en.audioCapture.get();
+
+    const auto params = getModeParams (engine, capture);
+    if (! (params == en.lastModeParams))
+    {
+        mp::computeModes (params, en.modeSet);
+        en.lastModeParams = params;
+        ++en.modeSetVersion;
+    }
+
+    mp::ModeParams bodyParams;
+    const bool bodyOn = getBodyParams (engine, bodyParams, capture);
+    if (bodyOn != en.lastBodyOn || ! (bodyParams == en.lastBodyParams))
+    {
+        mp::computeModes (bodyParams, en.bodyModeSet);
+        en.lastBodyParams = bodyParams;
+        en.lastBodyOn = bodyOn;
+        ++en.bodyModeSetVersion;
+    }
+
+    auto& ctx = en.context;
+    ctx.modes = &en.modeSet;
+    ctx.modesVersion = en.modeSetVersion;
+    ctx.bodyModes = &en.bodyModeSet;
+    ctx.bodyVersion = en.bodyModeSetVersion;
+    ctx.params = params;
+    ctx.settings = readVoiceSettings (engine);
+    ctx.sample = {};
+    if (capture != nullptr && ! capture->residual.empty())
+        ctx.sample = { capture->residual.data(), (int) capture->residual.size(), capture->residualRate, capture->residualForceNorm };
+}
+
 void MaterialPercussionProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
 
     const int numSamples = buffer.getNumSamples();
     buffer.clear();
-    if (buffer.getNumChannels() < 2)
+    auto mainBus = getBusBuffer (buffer, false, 0);
+    if (mainBus.getNumChannels() < 2 || numSamples == 0)
         return;
 
-    // Merge in hits triggered from the UI (clicking the object).
+    // Merge in hits triggered from the UI (clicking the object or an engine pad).
     keyboardState.processNextMidiBuffer (midi, 0, numSamples, true);
 
-    // Pick up a newly loaded capture. Swapping shared_ptrs neither allocates nor frees; the
-    // old one goes back to the message thread through pendingCapture.
+    // Pick up newly loaded captures. Swapping shared_ptrs neither allocates nor frees; the
+    // old ones go back to the message thread through pendingCapture.
     if (captureSwapLock.tryEnter())
     {
-        if (pendingCaptureChanged)
-        {
-            std::swap (audioCapture, pendingCapture);
-            pendingCaptureChanged = false;
-        }
+        for (auto& en : engines)
+            if (en.pendingCaptureChanged)
+            {
+                std::swap (en.audioCapture, en.pendingCapture);
+                en.pendingCaptureChanged = false;
+            }
         captureSwapLock.exit();
     }
 
-    const auto params = getModeParams (audioCapture.get());
-    if (! (params == lastModeParams))
+    for (int e = 0; e < kNumEngines; ++e)
     {
-        mp::computeModes (params, modeSet);
-        lastModeParams = params;
-        ++modeSetVersion;
+        auto& en = engines[(size_t) e];
+        updateEngine (e);
+        if (en.scratch.getNumSamples() < numSamples)
+            en.scratch.setSize (2, numSamples, false, false, true); // only if the host exceeds its block size
+        en.scratch.clear (0, numSamples);
+        for (auto& v : en.voices)
+            v.clearPeaks();
     }
-
-    mp::ModeParams bodyParams;
-    const bool bodyOn = getBodyParams (bodyParams, audioCapture.get());
-    if (bodyOn != lastBodyOn || ! (bodyParams == lastBodyParams))
-    {
-        mp::computeModes (bodyParams, bodyModeSet);
-        lastBodyParams = bodyParams;
-        lastBodyOn = bodyOn;
-        ++bodyModeSetVersion;
-    }
-
-    context.modes = &modeSet;
-    context.modesVersion = modeSetVersion;
-    context.bodyModes = &bodyModeSet;
-    context.bodyVersion = bodyModeSetVersion;
-    context.params = params;
-    context.settings = readVoiceSettings();
-    context.sample = {};
-    if (audioCapture != nullptr && ! audioCapture->residual.empty())
-        context.sample = { audioCapture->residual.data(), (int) audioCapture->residual.size(),
-                           audioCapture->residualRate, audioCapture->residualForceNorm };
-
-    for (auto& v : voices)
-        v.clearPeaks();
 
     // Render between MIDI events for sample-accurate hits.
     int position = 0;
@@ -335,73 +451,126 @@ void MaterialPercussionProcessor::processBlock (juce::AudioBuffer<float>& buffer
         const int eventPos = juce::jlimit (0, numSamples, meta.samplePosition);
         if (eventPos > position)
         {
-            renderVoices (buffer, position, eventPos - position);
+            renderEngines (position, eventPos - position);
             position = eventPos;
         }
         handleMidi (meta.getMessage());
     }
     if (position < numSamples)
-        renderVoices (buffer, position, numSamples - position);
+        renderEngines (position, numSamples - position);
 
-    // Output gain + safety soft clip
-    outputGain.setTargetValue (juce::Decibels::decibelsToGain (param (ids::gain)));
-    auto* left = buffer.getWritePointer (0);
-    auto* right = buffer.getWritePointer (1);
-    for (int i = 0; i < numSamples; ++i)
+    // Mixer: level, pan, mute/solo, then the main mix or the engine's own output.
+    std::array<bool, kNumEngines + 1> busUsed {};
+    busUsed[0] = true;
+
+    for (int e = 0; e < kNumEngines; ++e)
     {
-        const float g = outputGain.getNextValue();
-        left[i] = softClip (left[i] * g);
-        right[i] = softClip (right[i] * g);
+        auto& en = engines[(size_t) e];
+        const auto [targetL, targetR] = mixerGains (e);
+        en.gainL.setTargetValue (targetL);
+        en.gainR.setTargetValue (targetR);
+
+        int busIndex = 0;
+        if (en.params.get (ids::ownOut) > 0.5f && e + 1 < getBusCount (false))
+            if (auto* bus = getBus (false, e + 1); bus != nullptr && bus->isEnabled() && bus->getNumberOfChannels() >= 2)
+                busIndex = e + 1;
+        auto dest = busIndex == 0 ? mainBus : getBusBuffer (buffer, false, busIndex);
+        busUsed[(size_t) busIndex] = true;
+
+        const float* inL = en.scratch.getReadPointer (0);
+        const float* inR = en.scratch.getReadPointer (1);
+        float* outL = dest.getWritePointer (0);
+        float* outR = dest.getWritePointer (1);
+        float peak = 0.0f;
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const float l = inL[i] * en.gainL.getNextValue();
+            const float r = inR[i] * en.gainR.getNextValue();
+            outL[i] += l;
+            outR[i] += r;
+            peak = std::max (peak, std::max (std::abs (l), std::abs (r)));
+        }
+        if (peak > engineLevels[(size_t) e].load (std::memory_order_relaxed))
+            engineLevels[(size_t) e].store (peak, std::memory_order_relaxed);
     }
 
-    publishModeLevels();
+    // Master output gain + safety soft clip on every output in use.
+    const float g0 = outputGain.getCurrentValue();
+    outputGain.setTargetValue (juce::Decibels::decibelsToGain (masterGainParam->load()));
+    outputGain.skip (numSamples);
+    const float g1 = outputGain.getCurrentValue();
+    for (int b = 0; b <= kNumEngines; ++b)
+    {
+        if (! busUsed[(size_t) b])
+            continue;
+        auto bus = b == 0 ? mainBus : getBusBuffer (buffer, false, b);
+        for (int ch = 0; ch < bus.getNumChannels(); ++ch)
+        {
+            bus.applyGainRamp (ch, 0, numSamples, g0, g1);
+            auto* d = bus.getWritePointer (ch);
+            for (int i = 0; i < numSamples; ++i)
+                d[i] = softClip (d[i]);
+        }
+    }
+
+    publishLevels();
 }
 
-void MaterialPercussionProcessor::renderVoices (juce::AudioBuffer<float>& buffer, int start, int numSamples) noexcept
+void MaterialPercussionProcessor::renderEngines (int start, int numSamples) noexcept
 {
-    auto* left = buffer.getWritePointer (0, start);
-    auto* right = buffer.getWritePointer (1, start);
-    for (auto& v : voices)
-        v.render (left, right, numSamples, context);
+    for (auto& en : engines)
+    {
+        auto* left = en.scratch.getWritePointer (0, start);
+        auto* right = en.scratch.getWritePointer (1, start);
+        for (auto& v : en.voices)
+            v.render (left, right, numSamples, en.context);
+    }
 }
 
 void MaterialPercussionProcessor::handleMidi (const juce::MidiMessage& message) noexcept
 {
     if (message.isNoteOn())
+    {
         noteOn (message.getNoteNumber(), message.getFloatVelocity());
+    }
     else if (message.isNoteOff())
-        for (auto& v : voices)
-            v.release (message.getNoteNumber()); // only ends bows/scrapes; struck objects ring on
+    {
+        for (int e = 0; e < kNumEngines; ++e)
+            if (getEngineNote (e) == message.getNoteNumber())
+                for (auto& v : engines[(size_t) e].voices)
+                    v.release (message.getNoteNumber()); // only ends bows/scrapes; struck objects ring on
+    }
     else if (message.isAllSoundOff())
-        for (auto& v : voices)
-            v.reset();
+    {
+        for (auto& en : engines)
+            for (auto& v : en.voices)
+                v.reset();
+    }
 }
 
 void MaterialPercussionProcessor::noteOn (int note, float velocity) noexcept
 {
-    mp::Voice* target = nullptr;
-
-    // Re-strike an object that is already ringing on this note...
-    for (auto& v : voices)
-        if (v.isActive() && v.getNote() == note) { target = &v; break; }
-
-    // ...otherwise use a free voice...
-    if (target == nullptr)
-        for (auto& v : voices)
-            if (! v.isActive()) { target = &v; break; }
-
-    // ...otherwise steal the quietest one.
-    if (target == nullptr)
+    for (int e = 0; e < kNumEngines; ++e)
     {
-        target = &*std::min_element (voices.begin(), voices.end(),
-                                     [] (const auto& a, const auto& b) { return a.getLevel() < b.getLevel(); });
-        target->reset();
-    }
+        if (getEngineNote (e) != note)
+            continue;
 
-    target->strike (note, velocity, context);
+        auto& en = engines[(size_t) e];
+        mp::Voice* target = nullptr;
+
+        // Hitting an object that is still ringing adds to it, like hitting a real drum twice...
+        for (auto& v : en.voices)
+            if (v.isActive()) { target = &v; break; }
+
+        // ...otherwise use a free voice.
+        if (target == nullptr)
+            target = &en.voices.front();
+
+        target->strike (note, velocity, en.context);
+    }
 }
 
-void MaterialPercussionProcessor::publishModeLevels() noexcept
+void MaterialPercussionProcessor::publishLevels() noexcept
 {
     auto publish = [] (auto& slots, int index, float peak)
     {
@@ -410,17 +579,18 @@ void MaterialPercussionProcessor::publishModeLevels() noexcept
             slot.store (peak, std::memory_order_relaxed);
     };
 
+    const auto& en = engines[(size_t) juce::jlimit (0, kNumEngines - 1, displayEngine.load (std::memory_order_relaxed))];
     for (int m = 0; m < mp::kMaxModes; ++m)
     {
         float peak = 0.0f;
-        for (const auto& v : voices)
+        for (const auto& v : en.voices)
             peak = std::max (peak, v.getModePeak (m));
         publish (modeLevels, m, peak);
     }
     for (int m = 0; m < mp::Voice::kBodyModes; ++m)
     {
         float peak = 0.0f;
-        for (const auto& v : voices)
+        for (const auto& v : en.voices)
             peak = std::max (peak, v.getBodyPeak (m));
         publish (bodyLevels, m, peak);
     }
@@ -435,26 +605,122 @@ juce::AudioProcessorEditor* MaterialPercussionProcessor::createEditor()
 void MaterialPercussionProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     auto state = apvts.copyState();
-    if (auto capture = getCapture())
-        state.appendChild (captureToTree (*capture), nullptr);
+    for (int e = 0; e < kNumEngines; ++e)
+        if (auto capture = getCapture (e))
+        {
+            auto tree = captureToTree (*capture);
+            tree.setProperty ("engine", e, nullptr);
+            state.appendChild (tree, nullptr);
+        }
     if (auto xml = state.createXml())
         copyXmlToBinary (*xml, destData);
 }
 
 void MaterialPercussionProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
-    if (auto xml = getXmlFromBinary (data, sizeInBytes))
-        if (xml->hasTagName (apvts.state.getType()))
-        {
-            auto tree = juce::ValueTree::fromXml (*xml);
-            const auto captureTree = tree.getChildWithName (kCaptureTag);
-            if (captureTree.isValid())
-                tree.removeChild (captureTree, nullptr);
-            apvts.replaceState (tree);
+    auto xml = getXmlFromBinary (data, sizeInBytes);
+    if (xml == nullptr || ! xml->hasTagName (apvts.state.getType()))
+        return;
 
-            // A state without a capture clears the current one: it belongs to the old patch.
-            installCapture (captureTree.isValid() ? captureFromTree (captureTree) : nullptr, false);
+    auto tree = juce::ValueTree::fromXml (*xml);
+    upgradeOldState (tree);
+
+    std::array<juce::ValueTree, kNumEngines> captures;
+    for (int i = tree.getNumChildren(); --i >= 0;)
+    {
+        auto child = tree.getChild (i);
+        if (child.hasType (kCaptureTag))
+        {
+            const int e = juce::jlimit (0, kNumEngines - 1, (int) child.getProperty ("engine", 0));
+            captures[(size_t) e] = child;
+            tree.removeChild (child, nullptr);
         }
+    }
+    apvts.replaceState (tree);
+
+    // A state without a capture for an engine clears it: it belonged to the old patch.
+    for (int e = 0; e < kNumEngines; ++e)
+        installCapture (e, captures[(size_t) e].isValid() ? captureFromTree (captures[(size_t) e]) : nullptr, false);
+}
+
+// Sessions saved before there were six engines: their single sound becomes engine 1.
+void MaterialPercussionProcessor::upgradeOldState (juce::ValueTree& state)
+{
+    bool old = false;
+    for (const auto& child : state)
+        if (child.hasType ("PARAM") && child.getProperty ("id").toString() == ids::model)
+            old = true;
+    if (! old)
+        return;
+
+    for (int i = state.getNumChildren(); --i >= 0;)
+    {
+        auto child = state.getChild (i);
+        if (! child.hasType ("PARAM"))
+            continue;
+        const auto id = child.getProperty ("id").toString();
+        if (id == "keytrack")
+            state.removeChild (i, nullptr);
+        else if (id != ids::gain)
+            child.setProperty ("id", ids::engineId (0, id.toRawUTF8()), nullptr);
+    }
+}
+
+//==============================================================================
+// Kits
+
+juce::ValueTree MaterialPercussionProcessor::createKit (const juce::String& name) const
+{
+    juce::ValueTree kit (kits::kitTag);
+    kit.setProperty ("name", name, nullptr);
+    kit.setProperty ("version", 1, nullptr);
+    for (int e = 0; e < kNumEngines; ++e)
+    {
+        juce::ValueTree engine (kits::engineTag);
+        engine.setProperty ("index", e, nullptr);
+        engine.setProperty ("name", getEngineName (e), nullptr);
+        for (const char* base : ids::engineParams)
+            engine.setProperty (base, engineParam (e, base), nullptr);
+        if (auto capture = getCapture (e))
+            engine.appendChild (captureToTree (*capture), nullptr);
+        kit.appendChild (engine, nullptr);
+    }
+    return kit;
+}
+
+void MaterialPercussionProcessor::applyKit (const juce::ValueTree& kit)
+{
+    if (! kit.hasType (kits::kitTag))
+        return;
+
+    for (int e = 0; e < kNumEngines; ++e)
+    {
+        juce::ValueTree engine;
+        for (const auto& child : kit)
+            if (child.hasType (kits::engineTag) && (int) child.getProperty ("index", -1) == e)
+                engine = child;
+
+        for (const char* base : ids::engineParams)
+        {
+            const auto id = ids::engineId (e, base);
+            if (auto* p = apvts.getParameter (id))
+            {
+                const float value = engine.hasProperty (base) ? (float) engine.getProperty (base)
+                                                              : p->convertFrom0to1 (p->getDefaultValue());
+                setParameter (id, value);
+            }
+        }
+        setEngineName (e, engine.getProperty ("name", "Engine " + juce::String (e + 1)).toString());
+
+        const auto capture = engine.getChildWithName (kCaptureTag);
+        installCapture (e, capture.isValid() ? captureFromTree (capture) : nullptr, false);
+    }
+    apvts.state.setProperty (ids::kitNameProperty, kit.getProperty ("name").toString(), nullptr);
+}
+
+juce::String MaterialPercussionProcessor::getKitName() const
+{
+    return apvts.state.getProperty (ids::kitNameProperty).toString();
 }
 
 //==============================================================================
@@ -509,31 +775,30 @@ juce::String MaterialPercussionProcessor::getCaptureWildcard()
     return "*.wav;*.aif;*.aiff;*.flac;*.ogg";
 }
 
-void MaterialPercussionProcessor::loadCaptureFile (const juce::File& file)
+void MaterialPercussionProcessor::loadCaptureFile (int engine, const juce::File& file)
 {
-    // Only one analysis at a time: stop any that is still running.
-    cancelLoad = true;
-    loader.removeAllJobs (true, 10000);
-    cancelLoad = false;
-
+    engine = juce::jlimit (0, kNumEngines - 1, engine);
+    const int generation = ++loadGeneration[(size_t) engine];
     {
         const juce::ScopedLock sl (loadLock);
-        loadBusy = true;
-        loadMessage = "Analysing " + file.getFileName() + "...";
+        auto& en = engines[(size_t) engine];
+        en.loadBusy = true;
+        en.loadMessage = "Analysing " + file.getFileName() + "...";
     }
 
-    loader.addJob ([this, file]
+    loader.addJob ([this, engine, generation, file]
     {
         auto data = std::make_shared<mp::CaptureData>();
         const auto error = readAndAnalyse (file, *data, cancelLoad);
-        if (cancelLoad)
-            return;
+        if (cancelLoad || loadGeneration[(size_t) engine] != generation)
+            return; // shutting down, or a newer file was dropped on this engine
         {
             const juce::ScopedLock sl (loadLock);
-            loadBusy = false;
-            loadMessage = error;
+            auto& en = engines[(size_t) engine];
+            en.loadBusy = false;
+            en.loadMessage = error;
             if (error.isEmpty())
-                loadedCapture = std::move (data);
+                en.loadedCapture = std::move (data);
         }
         triggerAsyncUpdate();
     });
@@ -541,43 +806,47 @@ void MaterialPercussionProcessor::loadCaptureFile (const juce::File& file)
 
 void MaterialPercussionProcessor::handleAsyncUpdate()
 {
-    std::shared_ptr<mp::CaptureData> data;
+    for (int e = 0; e < kNumEngines; ++e)
     {
-        const juce::ScopedLock sl (loadLock);
-        data = std::move (loadedCapture);
-        loadedCapture.reset();
+        std::shared_ptr<mp::CaptureData> data;
+        {
+            const juce::ScopedLock sl (loadLock);
+            data = std::move (engines[(size_t) e].loadedCapture);
+            engines[(size_t) e].loadedCapture.reset();
+        }
+        if (data != nullptr)
+            installCapture (e, std::move (data), true);
     }
-    if (data != nullptr)
-        installCapture (std::move (data), true);
 }
 
-std::shared_ptr<const mp::CaptureData> MaterialPercussionProcessor::getCapture() const
+std::shared_ptr<const mp::CaptureData> MaterialPercussionProcessor::getCapture (int engine) const
 {
     const juce::ScopedLock sl (uiCaptureLock);
-    return uiCapture;
+    return engines[(size_t) juce::jlimit (0, kNumEngines - 1, engine)].uiCapture;
 }
 
-bool MaterialPercussionProcessor::isCaptureBusy() const
+bool MaterialPercussionProcessor::isCaptureBusy (int engine) const
 {
     const juce::ScopedLock sl (loadLock);
-    return loadBusy;
+    return engines[(size_t) juce::jlimit (0, kNumEngines - 1, engine)].loadBusy;
 }
 
-juce::String MaterialPercussionProcessor::getCaptureMessage() const
+juce::String MaterialPercussionProcessor::getCaptureMessage (int engine) const
 {
     const juce::ScopedLock sl (loadLock);
-    return loadMessage;
+    return engines[(size_t) juce::jlimit (0, kNumEngines - 1, engine)].loadMessage;
 }
 
-void MaterialPercussionProcessor::installCapture (std::shared_ptr<mp::CaptureData> data, bool setKnobs)
+void MaterialPercussionProcessor::installCapture (int engine, std::shared_ptr<mp::CaptureData> data, bool setKnobs)
 {
+    auto& en = engines[(size_t) engine];
     if (data != nullptr)
         data->id = nextCaptureId++;
     std::shared_ptr<const mp::CaptureData> capture = std::move (data);
 
     {
         const juce::ScopedLock sl (uiCaptureLock);
-        uiCapture = capture;
+        en.uiCapture = capture;
     }
 
     // Hand it to the audio thread. Whatever was pending before is released here, outside
@@ -585,8 +854,8 @@ void MaterialPercussionProcessor::installCapture (std::shared_ptr<mp::CaptureDat
     std::shared_ptr<const mp::CaptureData> old = capture;
     {
         const juce::SpinLock::ScopedLockType sl (captureSwapLock);
-        std::swap (pendingCapture, old);
-        pendingCaptureChanged = true;
+        std::swap (en.pendingCapture, old);
+        en.pendingCaptureChanged = true;
     }
     old.reset();
 
@@ -594,21 +863,24 @@ void MaterialPercussionProcessor::installCapture (std::shared_ptr<mp::CaptureDat
     {
         // Switch to the capture with every knob at its neutral setting, so the first hit
         // sounds like the recording.
-        setParameter (ids::model, (float) mp::Model::Captured);
-        setParameter (ids::pitch, capture->modes.refHz);
-        setParameter (ids::shape, 0.5f);
-        setParameter (ids::position, 0.5f);
-        setParameter (ids::decay, 1.0f);
-        setParameter (ids::damping, 0.5f);
-        setParameter (ids::exciter, (float) mp::ExciterType::Sample);
-        setParameter (ids::hardness, 1.0f);
-        setParameter (ids::color, 0.5f);
-        setParameter (ids::bounce, 0.0f);
-        setParameter (ids::noise, 1.0f);
+        auto set = [this, engine] (const char* base, float value) { setParameter (ids::engineId (engine, base), value); };
+        set (ids::model, (float) mp::Model::Captured);
+        set (ids::pitch, capture->modes.refHz);
+        set (ids::shape, 0.5f);
+        set (ids::position, 0.5f);
+        set (ids::decay, 1.0f);
+        set (ids::damping, 0.5f);
+        set (ids::exciter, (float) mp::ExciterType::Sample);
+        set (ids::hardness, 1.0f);
+        set (ids::color, 0.5f);
+        set (ids::bounce, 0.0f);
+        set (ids::noise, 1.0f);
+        if (! capture->name.empty())
+            setEngineName (engine, juce::String (capture->name));
     }
 }
 
-void MaterialPercussionProcessor::setParameter (const char* id, float value)
+void MaterialPercussionProcessor::setParameter (const juce::String& id, float value)
 {
     if (auto* p = apvts.getParameter (id))
     {

@@ -108,23 +108,28 @@ void Exciter::update (const VoiceSettings& s) noexcept
     hardness = s.hardness;
     noise = s.noise;
 
-    const auto c = colorShape (s.color);
+    // Vel Bright: harder hits push the tone brighter, softer ones darker.
+    const float shift = s.velBright * (velocity - 0.75f);
+    const float color = type == ExciterType::Mallet ? s.color : std::clamp (s.color + 0.8f * shift, 0.0f, 1.0f);
+
+    const auto c = colorShape (color);
     colorBypass = c.bypass;
     colorHighPass = c.highPass;
     colorCoef = c.bypass ? 1.0 : 1.0 - std::exp (-kTwoPi * std::min (c.cutoff, 0.45 * sampleRate) / sampleRate);
-    malletHardness = s.color; // particles use Colour as grain hardness
+    if (type == ExciterType::Particles)
+        malletHardness = color; // particles use Colour as grain hardness
 }
 
 void Exciter::trigger (float newVelocity, const VoiceSettings& s) noexcept
 {
-    update (s);
     type = s.exciter;
     velocity = std::clamp (newVelocity, 0.0f, 1.0f);
+    update (s);
 
     if (type == ExciterType::Mallet)
     {
         // Harder hits flatten the mallet more, so velocity also brightens the strike.
-        const float h = std::clamp (s.hardness + 0.3f * (velocity - 0.75f), 0.0f, 1.0f);
+        const float h = std::clamp (s.hardness + s.velBright * (velocity - 0.75f), 0.0f, 1.0f);
         startPulse (h, velocity);
         malletHardness = h;
 

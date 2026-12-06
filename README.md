@@ -8,6 +8,27 @@ second **body** resonator and pushed into **nonlinear** behaviour. The material 
 decides where the modes sit, how fast each one dies and how strongly the strike
 position excites it.
 
+## Engines and kits
+
+There are six independent **engines**, one per sound in a beat. Each has its own object,
+exciter, body and captured sound. The strip at the top shows all six. Click an engine to
+select and play it; everything below the strip edits the selected one. Each engine has:
+
+- **Note**: the MIDI note that plays it. The defaults are C1-F1 (36-41), Drum Rack pads 1-6.
+- **Level, Pan, Mute (M) and Solo (S)**.
+- **Own out**: sends it to its own stereo output (Engine 1-6) instead of the main mix.
+- **Vel Bright**: how much harder hits sound brighter as well as louder.
+- **A name**: double-click it to rename.
+
+Each engine is one object. Hitting it again while it rings adds to the vibration, like
+hitting a real drum twice. Each engine gets 6 dB of headroom so all six can play at once.
+
+A **kit** is all six engines: their settings, names and captured sounds.
+- **Factory kits**: Studio Kit, Junkyard, Mallets & Glass and Init.
+- **Save kit** stores the current six engines as a kit.
+- Your kits are `.mpkit` files in `Documents\Material Percussion\Kits`. The kit menu
+  lists them, deletes them (to the Recycle Bin) and opens that folder.
+
 ## Objects
 
 | Model    | Engine    | Physics                                   | Shape control                      |
@@ -38,7 +59,8 @@ long as the key is held. They are the only thing a note-off affects.
 
 ## Capture
 
-Drop a recording of a single hit (WAV, AIFF, FLAC or OGG) anywhere on the plugin, or pick
+Drop a recording of a single hit (WAV, AIFF, FLAC or OGG) on an engine (or anywhere, for the
+selected engine), or pick
 the **Captured** model and click **Load sound...**. A background thread analyses it:
 
 1. It finds the onset and takes one long FFT. Its peaks are the candidate modes.
@@ -104,8 +126,9 @@ Outputs (for the `vs2026` preset):
 
 To use in Ableton Live, copy the `.vst3` folder to `C:\Program Files\Common Files\VST3`
 (admin rights needed), enable "Use VST3 Plug-in System Folders" in Live's Plug-Ins
-preferences, and rescan. Load one instance per Drum Rack pad: notes are pitched
-relative to C3 (MIDI 60), which is what Drum Rack sends by default.
+preferences, and rescan. Put one instance on a MIDI track and program a beat on notes
+C1-F1. For separate outputs, turn on **Own out** for an engine, then on a new audio
+track pick Material Percussion's "Engine n" output in "Audio From".
 
 ## Layout
 
@@ -116,5 +139,7 @@ relative to C3 (MIDI 60), which is what Drum Rack sends by default.
 - `Source/dsp/ModalBank.h` - resonator bank with contact point, energy and cascade
 - `Source/dsp/Waveguide.*` - tube and wire delay-line loops (fitted loss filter, dispersion, tuning)
 - `Source/dsp/Voice.*` - one sounding object: exciter -> object <-> body, rattle, pitch modulation
-- `Source/PluginProcessor.*` - parameters, MIDI, voice allocation, loading/saving captures
-- `Source/ui/*` - themes/look-and-feel, knobs, the clickable object view and the mode spectrum display
+- `Source/Params.h` - parameter ids: per engine (`e1_pitch` ... `e6_pitch`) plus the master output
+- `Source/PluginProcessor.*` - six engines: parameters, MIDI note routing, mixer and outputs, captures, kits
+- `Source/Kits.*` - factory kits and reading/writing `.mpkit` files
+- `Source/ui/*` - themes/look-and-feel, knobs, the engine strip, the clickable object view and the mode spectrum display

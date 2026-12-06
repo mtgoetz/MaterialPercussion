@@ -23,6 +23,13 @@ public:
         label.setInterceptsMouseClicks (false, false);
         addAndMakeVisible (label);
 
+        attach (state, paramId);
+    }
+
+    // Points the knob at another parameter (another engine's copy of it).
+    void attach (juce::AudioProcessorValueTreeState& state, const juce::String& paramId)
+    {
+        attachment.reset();
         attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (state, paramId, slider);
 
         if (auto* param = state.getParameter (paramId))

@@ -136,6 +136,48 @@ public:
         g.strokePath (shape, juce::PathStrokeType (1.0f));
     }
 
+    // Bar sliders (the engine strip's level, pan and note): a flat track with the value
+    // filled from the left (from the centre for sliders marked "bipolar"). Sliders marked
+    // "plain" get no fill.
+    void drawLinearSlider (juce::Graphics& g, int x, int y, int width, int height, float sliderPos,
+                           float minPos, float maxPos, juce::Slider::SliderStyle style, juce::Slider& slider) override
+    {
+        if (style != juce::Slider::LinearBar)
+        {
+            LookAndFeel_V4::drawLinearSlider (g, x, y, width, height, sliderPos, minPos, maxPos, style, slider);
+            return;
+        }
+
+        const auto r = juce::Rectangle<float> ((float) x, (float) y, (float) width, (float) height);
+        const float corner = juce::jmin (theme.buttonRadius, r.getHeight() * 0.5f);
+        g.setColour (theme.track);
+        g.fillRoundedRectangle (r, corner);
+
+        if (! slider.getProperties().contains ("plain"))
+        {
+            const bool bipolar = slider.getProperties().contains ("bipolar");
+            const float from = bipolar ? (float) slider.getPositionOfValue (0.0) : r.getX();
+            juce::Path clip;
+            clip.addRoundedRectangle (r, corner);
+            juce::Graphics::ScopedSaveState state (g);
+            g.reduceClipRegion (clip);
+            g.setColour (theme.accent.withAlpha (0.55f));
+            g.fillRect (juce::Rectangle<float>::leftTopRightBottom (juce::jmin (from, sliderPos), r.getY(),
+                                                                    juce::jmax (from, sliderPos), r.getBottom()));
+        }
+    }
+
+    juce::Label* createSliderTextBox (juce::Slider& slider) override
+    {
+        auto* label = LookAndFeel_V4::createSliderTextBox (slider);
+        if (slider.getSliderStyle() == juce::Slider::LinearBar)
+        {
+            label->setFont (juce::Font (juce::FontOptions (12.0f)).boldened());
+            label->setColour (juce::Label::textColourId, theme.text);
+        }
+        return label;
+    }
+
     juce::Font getTextButtonFont (juce::TextButton&, int buttonHeight) override
     {
         return juce::Font (juce::FontOptions (juce::jmin (13.0f, buttonHeight * 0.5f))).boldened();
