@@ -2,6 +2,8 @@
 
 A physically-modelled percussion synth (VST3 + standalone) built with JUCE.
 
+![Material Percussion with the Studio Kit loaded, in the Ebony & Copper theme](docs/screenshot.png)
+
 An **exciter** drives an **object**. The object is either a bank of up to 128 resonant
 modes (modal synthesis) or a delay-line loop (digital waveguide). It can be joined to a
 second **body** resonator and pushed into **nonlinear** behaviour. The material model
@@ -108,6 +110,24 @@ object. The capture is saved with the plugin state.
 Requires Visual Studio 2026 with the "Desktop development with C++" workload (it bundles
 CMake and Ninja) and Git. JUCE is downloaded automatically on the first configure.
 
+**From any PowerShell window:** `mp.ps1` finds Visual Studio's CMake, configures on the
+first run, and builds:
+
+| Command                   | Does                                                          |
+|---------------------------|---------------------------------------------------------------|
+| `.\mp.ps1 run`            | Build the standalone app and start it (closes a running copy) |
+| `.\mp.ps1 standalone`     | Build the standalone app                                      |
+| `.\mp.ps1 vst`            | Build the VST3                                                |
+| `.\mp.ps1 build`          | Build both                                                    |
+| `.\mp.ps1 install`        | Ask for an install folder (Enter = `Common Files\VST3`), build the VST3 and copy it there |
+| `.\mp.ps1 configure`      | Regenerate the Visual Studio solution                         |
+| `.\mp.ps1 clean`          | Delete the compiled output                                    |
+
+Add `-Config Debug` for a debug build. `install -Path <folder>` skips the question. Windows
+asks for admin rights only when the folder needs them (Common Files does). If you pick a
+folder other than the default, point Ableton's "VST3 Plug-in Custom Folder" at it. Close
+Ableton before `install`: a loaded plugin is locked and can't be replaced.
+
 **In Visual Studio:** File > Open > Folder, pick this folder, choose the `x64 Release`
 (or `x64 Debug`) preset in the toolbar, then Build > Build All. Output goes to
 `out/build/<preset>/`.
@@ -124,8 +144,8 @@ Outputs (for the `vs2026` preset):
 - `build/MaterialPercussion_artefacts/Release/VST3/Material Percussion.vst3`
 - `build/MaterialPercussion_artefacts/Release/Standalone/Material Percussion.exe`
 
-To use in Ableton Live, copy the `.vst3` folder to `C:\Program Files\Common Files\VST3`
-(admin rights needed), enable "Use VST3 Plug-in System Folders" in Live's Plug-Ins
+To use in Ableton Live, run `.\mp.ps1 install` (or copy the `.vst3` folder to
+`C:\Program Files\Common Files\VST3` yourself, with admin rights), enable "Use VST3 Plug-in System Folders" in Live's Plug-Ins
 preferences, and rescan. Put one instance on a MIDI track and program a beat on notes
 C1-F1. For separate outputs, turn on **Own out** for an engine, then on a new audio
 track pick Material Percussion's "Engine n" output in "Audio From".
